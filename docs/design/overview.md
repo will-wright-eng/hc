@@ -235,7 +235,7 @@ Additional features that landed beyond the original stretch list:
 - Markdown renderers (`hc md report`, `hc md ignore`, `hc md comment`)
 - PR projection (`--files-from`) for per-PR hotspot subsets
 - File age floor (14-day default; `--no-min-age` to disable)
-- Release pipeline via release-please + GoReleaser
+- Release pipeline via release-please + GoReleaser, including a multi-arch `ghcr.io/will-wright-eng/hc` image (proposal 016)
 
 Open follow-ups live in [docs/proposals/](../proposals/).
 

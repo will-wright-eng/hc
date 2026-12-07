@@ -4,7 +4,8 @@
     ".": {
       "package-name": "hc",
       "include-component-in-tag": false,
-      "draft": true
+      "draft": true,
+      "extra-files": ["readme.md"]
     }
   },
   "changelog-sections": [

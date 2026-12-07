@@ -20,6 +20,31 @@ archives:
 checksum:
   name_template: checksums.txt
 
+dockers_v2:
+  - images:
+      - ghcr.io/will-wright-eng/hc
+    tags:
+      - "{{ .Version }}"
+      - "{{ .Major }}.{{ .Minor }}"
+      - "{{ .Major }}"
+      - latest
+    platforms:
+      - linux/amd64
+      - linux/arm64
+    labels:
+      org.opencontainers.image.title: "{{ .ProjectName }}"
+      org.opencontainers.image.description: Hot/Cold codebase analysis — git churn × complexity hotspots
+      org.opencontainers.image.source: https://github.com/will-wright-eng/hc
+      org.opencontainers.image.version: "{{ .Version }}"
+      org.opencontainers.image.revision: "{{ .FullCommit }}"
+      org.opencontainers.image.created: "{{ .Date }}"
+      org.opencontainers.image.licenses: GPL-3.0-or-later
+    # ghcr reads the package description from the index of a multi-arch image.
+    annotations:
+      "index:org.opencontainers.image.description": Hot/Cold codebase analysis — git churn × complexity hotspots
+      "index:org.opencontainers.image.source": https://github.com/will-wright-eng/hc
+      "index:org.opencontainers.image.licenses": GPL-3.0-or-later
+
 # release-please owns the changelog and the GitHub Release body.
 changelog:
   disable: true
