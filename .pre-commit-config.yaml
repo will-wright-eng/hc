@@ -30,7 +30,7 @@ repos:
         pass_filenames: false
 
   - repo: https://github.com/golangci/golangci-lint
-    rev: 27774aaf853a4fd21f1dd5e69439459dc1b26e68  # frozen: v2.13.2
+    rev: 4142a21e995c290ebc506d2009f7d12be660f01d  # frozen: v2.16.0
     hooks:
       - id: golangci-lint
 
