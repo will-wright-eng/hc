@@ -12,6 +12,23 @@ brew install will-wright-eng/tap/hc
 go install github.com/will-wright-eng/hc/cmd/hc@latest
 ```
 
+### Docker
+
+Every release publishes a multi-arch image (`linux/amd64`, `linux/arm64`) to `ghcr.io/will-wright-eng/hc`, tagged `X.Y.Z`, `X.Y`, `X`, and `latest`. The image includes git, so it runs directly against a mounted repo:
+
+```sh
+docker run --rm -v "$PWD:/repo" ghcr.io/will-wright-eng/hc
+docker run --rm -v "$PWD:/repo" ghcr.io/will-wright-eng/hc analyze --json > hotspots.json
+```
+
+To use `hc` inside your own image, copy the static binary from a pinned tag. The target image needs `git`. Dependabot and Renovate bump the tag like any other image reference:
+
+<!-- x-release-please-start-version -->
+```dockerfile
+COPY --from=ghcr.io/will-wright-eng/hc:1.4.2 /usr/local/bin/hc /usr/local/bin/hc
+```
+<!-- x-release-please-end -->
+
 ## CI usage
 
 ### PR annotations
