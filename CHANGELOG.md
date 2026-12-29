@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.0](https://github.com/will-wright-eng/hc/compare/v1.4.2...v1.5.0) (2026-12-29)
+
+
+### Features
+
+* **release:** publish multi-arch container image to ghcr ([#59](https://github.com/will-wright-eng/hc/issues/59)) ([1b5a9a5](https://github.com/will-wright-eng/hc/commit/1b5a9a53c949da569bfae4c59d40d71f5862bd85))
+
 ## [1.4.2](https://github.com/will-wright-eng/hc/compare/v1.4.1...v1.4.2) (2026-09-25)
 
 
