@@ -27,16 +27,17 @@ in this repository. Omit a category only if no matching files are present.
 ## `.hcignore` Syntax
 
 - One pattern per line. Blank lines and lines starting with `#` are comments.
+- The syntax is exactly that of `.gitignore`.
 - A bare name (no `/`) matches the basename at any depth.
   Example: `package-lock.json` matches `frontend/package-lock.json`.
-- A trailing `/` anchors a directory at the repo root.
-  Example: `vendor/` matches the top-level `vendor` directory and everything
-  under it.
+- A trailing `/` matches only directories, at any depth.
+  Example: `vendor/` matches `vendor` and `src/vendor` and everything under them.
+- A `/` at the start or in the middle anchors the pattern at the repo root.
+  Example: `/vendor/` matches only the top-level `vendor` directory.
 - `**` is a recursive wildcard.
   Example: `**/*.min.js` matches minified JS files at any depth.
-- Standard glob metacharacters are supported: `*`, `?`, `[...]`
-  (Go `filepath.Match` semantics).
-- Negation (`!`) is **not** supported. Do not use it.
+- Standard glob metacharacters are supported: `*`, `?`, `[...]`.
+- A leading `!` re-includes files matched by an earlier pattern.
 
 ## Output Format
 

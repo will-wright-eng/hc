@@ -27,7 +27,7 @@ hc --json
 hc -o csv
 
 # Exclude files by pattern (repeatable)
-hc -e "*.pb.go" -e "testdata/**"
+hc -e "*.pb.go" -e "testdata/"
 
 # Generate a markdown report from JSON output
 hc analyze --json | hc md report -o report.md
@@ -45,16 +45,16 @@ hc analyze --json | hc md report --upsert HOTSPOTS.md
 | `--since` | `-s` | Restrict churn window (e.g. "6 months") |
 | `--output` | `-o` | Output format: table, json, csv (default: table) |
 | `--json` |  | Shortcut for `--output json`. Cannot combine with `--output`. |
-| `--exclude` | `-e` | Glob pattern to exclude (repeatable, .gitignore syntax) |
+| `--exclude` | `-e` | Pattern to exclude (repeatable). Matched by git itself, so `.gitignore` rules apply: a `/` at the start or in the middle anchors to the repo root. |
 | `--no-decay` |  | Disable recency weighting (use raw commit counts) |
 | `--no-min-age` |  | Disable the 14-day file age floor |
-| `--files-from` |  | Restrict output to paths listed in FILE (one per line; `-` reads stdin). Thresholds are still computed on the full corpus — only the rows shrink. |
+| `--files-from` |  | Restrict output to paths listed in FILE (one per line; `-` reads stdin). Thresholds are still computed on the full corpus — only the rows shrink. An empty list reports no files. |
 
 #### File age floor
 
 Files whose first commit is younger than 14 days are excluded from analysis output. The median-split classifier is unfair to files that haven't existed long enough to accumulate churn — a 3-day-old file with two commits is mechanically "cold" regardless of how active it would otherwise be. The floor filters those out so they don't pollute the cold quadrants.
 
-The floor auto-disables when `--since` is 30 days or less (a one-line stderr note announces it), since a narrow window doesn't leave enough "old enough" history for the median-split to be meaningful. Use `--no-min-age` to disable explicitly.
+The floor auto-disables when `--since` is 31 days or less (a one-line stderr note announces it), since a narrow window doesn't leave enough "old enough" history for the median-split to be meaningful. Use `--no-min-age` to disable explicitly.
 
 #### `md report`
 
