@@ -15,6 +15,7 @@ jobs:
     outputs:
       releases_created: ${{ steps.rp.outputs.releases_created }}
       tag_name:         ${{ steps.rp.outputs.tag_name }}
+      sha:              ${{ steps.rp.outputs.sha }}
     steps:
       - uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
         id: rp
@@ -30,10 +31,12 @@ jobs:
       contents: write   # push the tag, upload assets, publish the draft
       packages: write   # push ghcr.io/will-wright-eng/hc
     steps:
-      # Check out the release commit. force-tag-creation already wrote the tag,
-      # but github.sha is the commit GoReleaser must build either way.
+      # Check out the release commit from release-please's `sha` output. It can
+      # be older than github.sha when a later push's run cuts the release, and
+      # it is the commit that force-tag-creation tagged and GoReleaser builds.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.release-please.outputs.sha }}
           persist-credentials: false
           fetch-depth: 0  # GoReleaser needs full history + existing tags
 
