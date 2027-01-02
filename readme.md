@@ -25,7 +25,7 @@ To use `hc` inside your own image, copy the static binary from a pinned tag. The
 
 <!-- x-release-please-start-version -->
 ```dockerfile
-COPY --from=ghcr.io/will-wright-eng/hc:1.5.1 /usr/local/bin/hc /usr/local/bin/hc
+COPY --from=ghcr.io/will-wright-eng/hc:1.5.2 /usr/local/bin/hc /usr/local/bin/hc
 ```
 <!-- x-release-please-end -->
 
