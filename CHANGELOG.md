@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.1](https://github.com/will-wright-eng/hc/compare/v1.5.0...v1.5.1) (2027-01-02)
+
+
+### Bug Fixes
+
+* **hotspot:** match --files-from entries on Windows ([#75](https://github.com/will-wright-eng/hc/issues/75)) ([33c27cc](https://github.com/will-wright-eng/hc/commit/33c27cc05c491fa5b11fa5254835c748e99c124c))
+
 ## [1.5.0](https://github.com/will-wright-eng/hc/compare/v1.4.2...v1.5.0) (2026-12-29)
 
 
