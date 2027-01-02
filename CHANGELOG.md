@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.2](https://github.com/will-wright-eng/hc/compare/v1.5.1...v1.5.2) (2027-01-02)
+
+
+### Bug Fixes
+
+* **release:** create draft release tags before the next release PR ([#78](https://github.com/will-wright-eng/hc/issues/78)) ([6e4345d](https://github.com/will-wright-eng/hc/commit/6e4345d1d17e63b3f2d8ffbc88300f6172aaec52))
+
 ## [1.5.1](https://github.com/will-wright-eng/hc/compare/v1.5.0...v1.5.1) (2027-01-02)
 
 
