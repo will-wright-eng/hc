@@ -24,7 +24,7 @@ hc analyze --no-coupling              # omit change coupling pairs from the JSON
 
 hc md report [--input FILE] [--output FILE | --upsert FILE] [--collapsible]
 hc md ignore                          # emit LLM prompt for .hcignore generation
-hc md comment [--input FILE] [--output FILE] [--quadrant Q ...]
+hc annotate [--input FILE] [--anchor-lines TSV] [--quadrant Q ...]
 ```
 
 ### Framework
@@ -37,45 +37,41 @@ urfave/cli v3 — declarative struct-based CLI with zero external dependencies. 
 
 ### Core Types
 
+One type, `hotspot.Report`, is both the in-memory result and the JSON contract. Every renderer takes it.
+
 ```go
-// FileChurn represents git history analysis for a single file.
-type FileChurn struct {
-    Path            string
-    Commits         int
-    WeightedCommits float64    // recency-weighted via exponential decay
-    Authors         int        // unique contributors
-    FirstSeen       time.Time  // bounded by --since window
+type Report struct {
+    SchemaVersion string
+    GeneratedAt   time.Time
+    RepoRoot      string
+    AnalyzedPath  string
+    Options       Settings
+    Thresholds    Thresholds
+    Files         []File
+    Coupling      *Coupling // nil when it was not computed
 }
 
-// FileComplexity represents static analysis for a single file.
-type FileComplexity struct {
-    Path       string
-    Lines      int // non-blank, non-comment lines
-    Complexity int // indent-sum across the same lines (drives classification)
-}
-
-// FileScore is the combined analysis result for a single file.
-type FileScore struct {
+type File struct {
     Path            string
     Commits         int
-    WeightedCommits float64
+    WeightedCommits float64 // only with decay
     Lines           int
-    Complexity      int
+    Complexity      int     // indent-sum (drives classification)
     Authors         int
     Quadrant        Quadrant
-    FirstSeen       time.Time
 }
 
-// Quadrant classifies a file by churn × complexity.
-type Quadrant int
+type Quadrant string
 
 const (
-    ColdSimple  Quadrant = iota // low churn, low complexity — ignore
-    ColdComplex                 // low churn, high complexity — document & protect
-    HotSimple                   // high churn, low complexity — monitor
-    HotCritical                 // high churn, high complexity — refactor target
+    HotCritical Quadrant = "hot-critical" // refactor target
+    HotSimple   Quadrant = "hot-simple"   // monitor
+    ColdComplex Quadrant = "cold-complex" // document & protect
+    ColdSimple  Quadrant = "cold-simple"  // ignore
 )
 ```
+
+Alternatives are sealed interfaces (`hotspot.Scope`, and the report `destination` in `cmd/hc`) or string enums. `gochecksumtype` and `exhaustive` fail the lint when a switch or map misses a variant.
 
 Note: directory-level rollup (`DirScore`, `--by-dir`) was scoped out before shipping. File-level scoring is the only mode; consolidation strategies are tracked in [014-consolidation-strategies.md](../proposals/014-consolidation-strategies.md).
 
@@ -101,16 +97,13 @@ LOW COMPLEXITY  │  Cold Simple      │  Hot Simple          │
 ## Project Structure
 
 ```text
-cmd/hc/main.go                  # entrypoint, CLI definition
+cmd/hc/             # CLI: flags → typed options, report delivery
 internal/
-    app/app.go                  # shared analyze pipeline + options (Analyze)
-    git/                        # git log → []FileChurn (decay.go, rename.go)
-    complexity/                 # file walking, indent-sum → []FileComplexity
-    analysis/                   # merge + median-split → []FileScore
-    output/                     # table, JSON, CSV formatters
-    ignore/                     # .hcignore + --exclude pattern matching
-    md/                         # markdown renderers (report, ignore prompt, comment)
-        templates/              # embedded markdown templates
+    git/            # history, file listing, ignore matching, date parsing (all via git)
+    hotspot/        # Report, classification, indent-sum, change coupling
+    render/         # Report → table, CSV, JSON, markdown, GitHub annotations
+    prompt/         # LLM prompt for generating a .hcignore
+    gittest/        # throwaway repositories for tests
 go.mod
 ```
 
@@ -121,20 +114,16 @@ Uses `internal/` to avoid premature API surface. Packages can be promoted to pub
 ## Analysis Pipeline
 
 ```text
-git log --since=<window> --format=... --name-status --follow-renames
-    → parse → apply decay → []FileChurn
+git log --name-status         → []git.Commit, paths under their current names
+git ls-files                  → source files, minus .hcignore and --exclude matches
+measure each file             → lines + indent-sum
 
-walk file tree, count lines + indent-sum per file
-    → []FileComplexity
-
-merge on file path
-    → drop files younger than min-age floor
-    → compute thresholds (median split on weighted commits + indent-sum)
-    → classify into quadrants
-    → []FileScore
-
-sort by quadrant priority (HotCritical first), then by weighted commits
-    → format and output
+join on path
+    → median thresholds over the whole repo → quadrants
+    → drop files younger than the age floor
+    → pair files that change together (JSON only)
+    → keep the requested subdirectory and --files-from paths
+    → hotspot.Report → renderer
 ```
 
 ### Churn Extraction
@@ -160,7 +149,7 @@ sort by quadrant priority (HotCritical first), then by weighted commits
 ### File Age Floor
 
 - Files whose first commit is younger than 14 days are excluded (median-split is unfair to brand-new files)
-- Auto-disables when `--since` is 30 days or less
+- Auto-disables when `--since` is 31 days or less, so "1 month" always does
 - Override with `--no-min-age`
 
 ### Change Coupling (`--no-coupling` to opt out)
@@ -192,20 +181,7 @@ The `SCORE` column is added when decay is enabled (the default).
 
 ### JSON
 
-```json
-[
-  {
-    "path": "src/engine/parser.go",
-    "commits": 87,
-    "weighted_commits": 42.1,
-    "lines": 1240,
-    "complexity": 612,
-    "authors": 6,
-    "quadrant": "hot-critical",
-    "first_seen": "2023-02-14T00:00:00Z"
-  }
-]
-```
+`internal/hotspot/testdata/report.golden.json` is the reference example of the envelope.
 
 ### CSV
 
@@ -222,17 +198,17 @@ Standard CSV with headers matching the table columns.
 | # | Goal | Status |
 | --- | --- | --- |
 | 1 | Change coupling analysis | **Shipped** in the `hc analyze --json` envelope by default (`--no-coupling` opts out) + `hc annotate` partner notices (proposal 012) |
-| 2 | Renamed/moved file tracking | **Shipped** (`internal/git/rename.go`) |
+| 2 | Renamed/moved file tracking | **Shipped** (`internal/git`) |
 | 3 | Complexity beyond LOC | **Shipped** as indent-sum default; cyclomatic still open (proposal 001) |
 | 4 | Weighted recency (exponential decay) | **Shipped** (default; `--no-decay` to disable) |
-| 5 | Ignore patterns (`.hcignore` / `--exclude`) | **Shipped** (`internal/ignore/`) |
+| 5 | Ignore patterns (`.hcignore` / `--exclude`) | **Shipped** (matched by git, so `.gitignore` semantics) |
 | 6 | Pluggable external complexity tools (`--complexity-cmd`) | Not shipped |
 | 7 | User-tunable threshold flags | Not shipped (median split is fixed) |
 | 8 | Deleted file handling | **Shipped** (excluded from output) |
 
 Additional features that landed beyond the original stretch list:
 
-- Markdown renderers (`hc md report`, `hc md ignore`, `hc md comment`)
+- Markdown renderers (`hc md report`, `hc md ignore`) and GitHub annotations (`hc annotate`)
 - PR projection (`--files-from`) for per-PR hotspot subsets
 - File age floor (14-day default; `--no-min-age` to disable)
 - Release pipeline via release-please + GoReleaser, including a multi-arch `ghcr.io/will-wright-eng/hc` image (proposal 016)
@@ -246,6 +222,6 @@ Open follow-ups live in [docs/proposals/](../proposals/).
 | Dependency | Purpose |
 | --- | --- |
 | `github.com/urfave/cli/v3` | CLI framework |
-| Go stdlib (`os/exec`, `bufio`, `encoding/json`, `text/template`) | Git interaction, file I/O, output, markdown templates |
+| Go stdlib (`os/exec`, `bufio`, `encoding/json`) | Git interaction, file I/O, output |
 
 No other runtime dependencies.

@@ -10,7 +10,8 @@
     "excludes": [
       "vendor/**",
       "*.gen.go"
-    ]
+    ],
+    "coupling": true
   },
   "thresholds": {
     "churn": 12.5,
@@ -34,5 +35,19 @@
       "authors": 1,
       "quadrant": "cold-simple"
     }
-  ]
+  ],
+  "coupling": {
+    "min_support": 5,
+    "min_confidence": 0.5,
+    "pairs": [
+      {
+        "a": "internal/bar.go",
+        "b": "internal/foo.go",
+        "support": 6,
+        "weighted_support": 4.5,
+        "confidence_a_b": 0.9,
+        "confidence_b_a": 0.14
+      }
+    ]
+  }
 }

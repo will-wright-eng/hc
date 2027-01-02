@@ -3,117 +3,169 @@ package git
 import (
 	"context"
 	"errors"
-	"math"
 	"os"
-	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/will-wright-eng/hc/internal/gittest"
 )
 
-func TestLogWithOptions_UsesNowForDecay(t *testing.T) {
-	repo := initLogTestRepo(t)
-	commitFile(t, repo, "old.go", "package old\n", "2020-01-01T00:00:00Z")
-	commitFile(t, repo, "new.go", "package new\n", "2020-01-06T00:00:00Z")
-
-	res, err := LogWithOptions(context.Background(), LogOptions{
-		RepoPath: repo,
-		Decay:    true,
-		Now:      time.Date(2020, 1, 11, 0, 0, 0, 0, time.UTC),
-	})
+func open(t *testing.T, dir string) Repo {
+	t.Helper()
+	repo, err := Open(t.Context(), dir)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return repo
+}
 
-	byPath := make(map[string]FileChurn)
-	for _, c := range res.Churn {
-		byPath[c.Path] = c
-	}
+func TestOpen(t *testing.T) {
+	fixture := gittest.New(t)
+	fixture.Write("a/b/c.go", "x")
 
-	old := byPath["old.go"]
-	if math.Abs(old.WeightedCommits-0.5) > 0.001 {
-		t.Fatalf("old.go weighted commits = %f, want about 0.5", old.WeightedCommits)
+	if got, want := open(t, fixture.Dir), (Repo{Root: fixture.Dir}); got != want {
+		t.Errorf("root: got %+v, want %+v", got, want)
 	}
-	newer := byPath["new.go"]
-	wantNewer := math.Sqrt(0.5)
-	if math.Abs(newer.WeightedCommits-wantNewer) > 0.001 {
-		t.Fatalf("new.go weighted commits = %f, want about %f", newer.WeightedCommits, wantNewer)
+	if got, want := open(t, filepath.Join(fixture.Dir, "a/b")), (Repo{fixture.Dir, "a/b/"}); got != want {
+		t.Errorf("subdirectory: got %+v, want %+v", got, want)
+	}
+	if _, err := Open(t.Context(), t.TempDir()); err == nil || !strings.Contains(err.Error(), "not a git repository") {
+		t.Errorf("outside a repo: got %v, want git's own message", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := Open(ctx, fixture.Dir); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled: got %v", err)
 	}
 }
 
-func TestLogWithOptions_CancelledContext(t *testing.T) {
-	repo := initLogTestRepo(t)
-	commitFile(t, repo, "a.go", "package a\n", "2020-01-01T00:00:00Z")
-
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel() // cancel before invocation — git should exit non-zero immediately
-
-	_, err := LogWithOptions(ctx, LogOptions{RepoPath: repo})
-	if err == nil {
-		t.Fatal("expected error from cancelled context")
+func TestSourceFiles(t *testing.T) {
+	fixture := gittest.New(t)
+	for _, path := range []string{
+		"#config", "a.pb.go", "gen/types.go", "keep.go", "src/docs/x.go", "src/gen/types.go", "ünï.go",
+		".github/ci.yml", "src/vendor/v.go", "node_modules/n.js",
+	} {
+		fixture.Write(path, "x")
 	}
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("expected context.Canceled in error chain, got: %v", err)
+	fixture.Commit(1)
+	fixture.Write("untracked.go", "x")
+	everything := []string{"#config", "a.pb.go", "gen/types.go", "keep.go", "src/docs/x.go", "src/gen/types.go", "untracked.go", "ünï.go"}
+
+	tests := []struct {
+		name, hcignore string
+		excludes       []string
+		dropped        []string
+	}{
+		{name: "builtin excludes only"},
+		{name: "glob matches at any depth", excludes: []string{"types.go"}, dropped: []string{"gen/types.go", "src/gen/types.go"}},
+		{name: "slash anchors to the root", excludes: []string{"gen/types.go"}, dropped: []string{"gen/types.go"}},
+		{name: "directory matches at any depth", excludes: []string{"docs/"}, dropped: []string{"src/docs/x.go"}},
+		{name: "double star", excludes: []string{"**/*.pb.go"}, dropped: []string{"a.pb.go"}},
+		{name: "escaped hash", excludes: []string{`\#config`}, dropped: []string{"#config"}},
+		{name: "untracked", excludes: []string{"untracked.go"}, dropped: []string{"untracked.go"}},
+		{name: "hcignore", hcignore: "# comment\n\n*.pb.go\n", dropped: []string{"a.pb.go"}},
+		{name: "flag overrides hcignore", hcignore: "keep.go\n*.pb.go\n", excludes: []string{"!keep.go"}, dropped: []string{"a.pb.go"}},
+		{name: "last match wins", excludes: []string{"!keep.go", "keep.go"}, dropped: []string{"keep.go"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ignoreFile := filepath.Join(fixture.Dir, ".hcignore")
+			if tt.hcignore != "" {
+				fixture.Write(".hcignore", tt.hcignore)
+				t.Cleanup(func() { _ = os.Remove(ignoreFile) })
+			}
+			got, err := open(t, fixture.Dir).SourceFiles(t.Context(), tt.excludes)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := slices.DeleteFunc(slices.Clone(everything), func(p string) bool { return slices.Contains(tt.dropped, p) })
+			got = slices.DeleteFunc(got, func(p string) bool { return p == ".hcignore" })
+			slices.Sort(got)
+			if !slices.Equal(got, want) {
+				t.Errorf("got  %q\nwant %q", got, want)
+			}
+		})
 	}
 }
 
-func TestRepoRoot_CapturesStderr(t *testing.T) {
-	// Point at a directory that is definitely not a git repo.
-	dir := t.TempDir()
-	_, err := RepoRoot(context.Background(), dir)
-	if err == nil {
-		t.Fatal("expected error from non-repo directory")
-	}
-	// stderr should make it into the error message.
-	if msg := err.Error(); msg == "" || !containsAny(msg, "not a git repository", "fatal") {
-		t.Fatalf("expected stderr-bearing error, got: %v", err)
-	}
-}
+func TestCommits(t *testing.T) {
+	fixture := gittest.New(t)
+	fixture.Write("ünï.go", "one\ntwo\nthree\n")
+	fixture.Commit(40)
+	fixture.Git(30, "mv", "ünï.go", "b.go")
+	fixture.Commit(30)
+	fixture.Git(20, "mv", "b.go", "ünï.go")
+	fixture.Commit(20)
 
-func containsAny(s string, subs ...string) bool {
-	for _, sub := range subs {
-		if sub != "" && (len(s) >= len(sub)) {
-			for i := 0; i+len(sub) <= len(s); i++ {
-				if s[i:i+len(sub)] == sub {
-					return true
-				}
+	for since, want := range map[string]int{"": 3, "25 days": 1} {
+		commits, err := open(t, fixture.Dir).Commits(t.Context(), since)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(commits) != want {
+			t.Errorf("since %q: got %d commits, want %d", since, len(commits), want)
+		}
+		for _, commit := range commits {
+			if !slices.Equal(commit.Paths, []string{"ünï.go"}) || commit.Author != "test" || len(commit.SHA) != 40 {
+				t.Errorf("since %q: got %+v", since, commit)
 			}
 		}
 	}
-	return false
 }
 
-func initLogTestRepo(t *testing.T) string {
-	t.Helper()
-	dir := t.TempDir()
-	runGit(t, dir, "", "init", "-q", "-b", "main")
-	runGit(t, dir, "", "config", "user.email", "test@example.com")
-	runGit(t, dir, "", "config", "user.name", "test")
-	runGit(t, dir, "", "config", "commit.gpgsign", "false")
-	return dir
-}
-
-func commitFile(t *testing.T, repo, rel, body, date string) {
-	t.Helper()
-	commitPaths(t, repo, date, map[string]string{rel: body})
-}
-
-func runGit(t *testing.T, repo, date string, args ...string) {
-	t.Helper()
-	cmd := exec.Command("git", args...)
-	cmd.Dir = repo
-	cmd.Env = append(os.Environ(),
-		"GIT_AUTHOR_NAME=test",
-		"GIT_AUTHOR_EMAIL=test@example.com",
-		"GIT_COMMITTER_NAME=test",
-		"GIT_COMMITTER_EMAIL=test@example.com",
-	)
-	if date != "" {
-		cmd.Env = append(cmd.Env,
-			"GIT_AUTHOR_DATE="+date,
-			"GIT_COMMITTER_DATE="+date,
-		)
+func TestParseLog(t *testing.T) {
+	const at = "\tsha\t2026-01-01T00:00:00Z\tann\n"
+	tests := []struct {
+		name, log string
+		want      []string // each commit's paths, space separated
+	}{
+		{"chain", "@" + at + "R100\tb\tc\n@" + at + "R090\ta\tb\n@" + at + "A\ta\n", []string{"c", "c", "c"}},
+		{"round trip", "@" + at + "R100\tb\ta\n@" + at + "R100\ta\tb\n@" + at + "A\ta\n", []string{"a", "a", "a"}},
+		{"old name edited on a side branch", "@" + at + "M\ta\n@" + at + "R100\ta\tb\n", []string{"b", "b"}},
+		{"both names of one file in a commit", "@" + at + "M\ta\nM\tb\n@" + at + "R100\ta\tb\n", []string{"b", "b"}},
+		{"commits without files are dropped", "@" + at + "@" + at + "M\ty\nD\tx\n", []string{"x y"}},
 	}
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("git %v: %v\n%s", args, err, out)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			commits, err := parseLog(tt.log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, commit := range commits {
+				got = append(got, strings.Join(commit.Paths, " "))
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
+	if _, err := parseLog("@\tsha\tnot-a-date\tann\n"); err == nil {
+		t.Error("bad date: expected an error")
+	}
+}
+
+func TestIgnoredRevs(t *testing.T) {
+	fixture := gittest.New(t)
+	repo := open(t, fixture.Dir)
+	if revs, err := repo.IgnoredRevs(); err != nil || len(revs) != 0 {
+		t.Errorf("no file: got %v, %v", revs, err)
+	}
+	fixture.Write(".git-blame-ignore-revs", "# reformat\n\n  "+strings.Repeat("AB", 20)+"  \n")
+	if revs, err := repo.IgnoredRevs(); err != nil || !revs[strings.Repeat("ab", 20)] {
+		t.Errorf("got %v, %v", revs, err)
+	}
+}
+
+func TestParseSince(t *testing.T) {
+	got, err := open(t, gittest.New(t).Dir).ParseSince(t.Context(), "2 weeks")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if drift := time.Until(got.AddDate(0, 0, 14)).Abs(); drift > 2*time.Hour {
+		t.Errorf("got %v, off by %v", got, drift)
 	}
 }

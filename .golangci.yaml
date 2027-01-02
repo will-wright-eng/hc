@@ -1,0 +1,94 @@
+version: "2"
+
+linters:
+  default: standard
+  enable:
+    # Unions and enums: adding a variant must break every switch that misses it.
+    - exhaustive
+    - gochecksumtype
+    # Size and branching: agents grow existing functions instead of splitting them.
+    - cyclop
+    - dupl
+    - funlen
+    - gocognit
+    - nestif
+    # Strict types and errors.
+    - errorlint
+    - forcetypeassert
+    - nilerr
+    - unconvert
+    - unparam
+    - wastedassign
+    # Dead weight and stale idioms.
+    - depguard
+    - intrange
+    - modernize
+    - nolintlint
+    - revive
+    - usestdlibvars
+  settings:
+    cyclop:
+      max-complexity: 10
+    depguard:
+      rules:
+        dependencies:
+          allow:
+            - $gostd
+            - github.com/urfave/cli/v3
+            - github.com/will-wright-eng/hc
+          list-mode: strict
+    errcheck:
+      check-type-assertions: true
+    exhaustive:
+      check: [switch, mapliteral]
+      default-signifies-exhaustive: false
+    funlen:
+      lines: 60
+      statements: 40
+    gochecksumtype:
+      default-signifies-exhaustive: false
+    gocognit:
+      min-complexity: 15
+    nestif:
+      min-complexity: 4
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+    revive:
+      rules:
+        - name: argument-limit
+          arguments: [4]
+        - name: blank-imports
+        - name: early-return
+        - name: flag-parameter
+          disabled: true
+        - name: function-result-limit
+          arguments: [3]
+        - name: indent-error-flow
+        - name: max-control-nesting
+          arguments: [3]
+        - name: superfluous-else
+        - name: unused-parameter
+        - name: unused-receiver
+        - name: use-any
+        - name: var-naming
+  exclusions:
+    rules:
+      - path: _test\.go
+        linters: [cyclop, dupl, funlen, gocognit]
+      # A declarative flag table, not logic.
+      - path: cmd/hc/main\.go
+        source: func newCommand
+        linters: [funlen]
+
+formatters:
+  enable:
+    - gofumpt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes: [github.com/will-wright-eng/hc]
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

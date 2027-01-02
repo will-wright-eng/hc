@@ -1,307 +1,179 @@
+// Package git delegates history, file listing, ignore matching, and date
+// parsing to the git binary.
 package git
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
-
-	"github.com/will-wright-eng/hc/internal/ignore"
 )
 
-// FileChurn represents git history analysis for a single file.
-type FileChurn struct {
-	Path            string
-	Commits         int
-	WeightedCommits float64
-	Authors         int
-	// FirstSeen is the earliest commit date touching this path within the
-	// scanned window. Bounded by --since when set; zero when the file has
-	// no commits in the window.
-	FirstSeen time.Time
+type Repo struct {
+	Root   string
+	Prefix string // opened directory relative to Root: "" or "sub/dir/"
 }
 
-// commitInfo holds the SHA, date, and files for a single commit.
-type commitInfo struct {
-	SHA   string
-	Date  time.Time
-	Files []string
+type Commit struct {
+	SHA    string
+	Author string
+	When   time.Time
+	Paths  []string // sorted, unique, under their current names
 }
 
-// LogOptions controls git history extraction.
-type LogOptions struct {
-	// RepoPath is the root of the git repository.
-	RepoPath string
-	// Since is an optional time window (e.g. "6 months") passed to git --since.
-	Since string
-	// Ignore filters resolved paths from the final churn result.
-	Ignore *ignore.Matcher
-	// Decay enables recency weighting in churn computation.
-	Decay bool
-	// Now is the reference time for decay weighting. Zero means time.Now().
-	Now time.Time
-	// Coupling enables change-coupling pair extraction over the same log pass.
-	Coupling bool
-}
-
-// Log runs git log and returns per-file churn data.
-// repoPath is the root of the git repository.
-// since is an optional time window (e.g. "6 months") passed to --since.
-func Log(ctx context.Context, repoPath string, since string, ig *ignore.Matcher, decay bool) ([]FileChurn, error) {
-	res, err := LogWithOptions(ctx, LogOptions{
-		RepoPath: repoPath,
-		Since:    since,
-		Ignore:   ig,
-		Decay:    decay,
-	})
-	return res.Churn, err
-}
-
-// LogWithOptions runs git log and returns per-file churn data, plus change
-// coupling pairs when opts.Coupling is set — a second aggregation over the
-// same commit list, no extra git invocation. ctx cancels the underlying git
-// invocations.
-func LogWithOptions(ctx context.Context, opts LogOptions) (LogResult, error) {
-	commitFiles, err := gitLogFiles(ctx, opts.RepoPath, opts.Since)
+func Open(ctx context.Context, dir string) (Repo, error) {
+	out, err := run(ctx, dir, "rev-parse", "--show-toplevel", "--show-prefix")
 	if err != nil {
-		return LogResult{}, err
+		return Repo{}, err
 	}
-
-	authorMap, err := gitLogAuthors(ctx, opts.RepoPath, opts.Since)
-	if err != nil {
-		return LogResult{}, err
-	}
-
-	renames, err := DetectRenames(ctx, opts.RepoPath, opts.Since)
-	if err != nil {
-		return LogResult{}, fmt.Errorf("detecting renames: %w", err)
-	}
-
-	type stats struct {
-		commits         int
-		weightedCommits float64
-		authors         map[string]struct{}
-		firstSeen       time.Time
-	}
-
-	now := opts.Now
-	if now.IsZero() {
-		now = time.Now()
-	}
-	var halfLifeDays float64
-	if opts.Decay {
-		halfLifeDays = defaultHalfLifeDays(commitFiles, now)
-	}
-
-	// Build raw churn map (no ignore filtering yet — need resolved paths first).
-	raw := make(map[string]*stats)
-	for _, ci := range commitFiles {
-		w := DecayWeight(ci.Date, now, halfLifeDays)
-		for _, f := range ci.Files {
-			if f == "" {
-				continue
-			}
-			s, ok := raw[f]
-			if !ok {
-				s = &stats{authors: make(map[string]struct{})}
-				raw[f] = s
-			}
-			s.commits++
-			s.weightedCommits += w
-			if s.firstSeen.IsZero() || ci.Date.Before(s.firstSeen) {
-				s.firstSeen = ci.Date
-			}
-		}
-	}
-
-	// Rewrite churn map keys through rename resolution, merging stats.
-	m := make(map[string]*stats)
-	for path, s := range raw {
-		resolved := renames.Resolve(path)
-		if existing, ok := m[resolved]; ok {
-			existing.commits += s.commits
-			existing.weightedCommits += s.weightedCommits
-			if existing.firstSeen.IsZero() || (!s.firstSeen.IsZero() && s.firstSeen.Before(existing.firstSeen)) {
-				existing.firstSeen = s.firstSeen
-			}
-		} else {
-			m[resolved] = s
-		}
-	}
-
-	// Rewrite author map keys through rename resolution, then merge into stats.
-	for path, authors := range authorMap {
-		resolved := renames.Resolve(path)
-		s, ok := m[resolved]
-		if !ok {
-			continue
-		}
-		for _, a := range authors {
-			s.authors[a] = struct{}{}
-		}
-	}
-
-	// Build result, applying ignore filter on resolved paths.
-	result := make([]FileChurn, 0, len(m))
-	for path, s := range m {
-		if opts.Ignore.Match(path) {
-			continue
-		}
-		result = append(result, FileChurn{
-			Path:            path,
-			Commits:         s.commits,
-			WeightedCommits: s.weightedCommits,
-			Authors:         len(s.authors),
-			FirstSeen:       s.firstSeen,
-		})
-	}
-
-	res := LogResult{Churn: result}
-	if opts.Coupling {
-		ignoreRevs, err := loadIgnoreRevs(opts.RepoPath)
-		if err != nil {
-			return LogResult{}, err
-		}
-		res.Pairs = extractPairs(commitFiles, renames, opts.Ignore, ignoreRevs, now, halfLifeDays)
-	}
-	return res, nil
+	root, prefix, _ := strings.Cut(out, "\n")
+	return Repo{Root: root, Prefix: strings.TrimSuffix(prefix, "\n")}, nil
 }
 
-// gitLogFiles returns commit info (SHA + date + files) for each commit.
-func gitLogFiles(ctx context.Context, repoPath string, since string) ([]commitInfo, error) {
-	args := []string{"log", "--format=format:__DATE__%cI %H", "--name-only"}
+var builtinExcludes = []string{".*/", "node_modules/", "vendor/", "__pycache__/"}
+
+// AllFiles lists everything in the working tree, including gitignored files.
+func (r Repo) AllFiles(ctx context.Context) ([]string, error) {
+	return r.list(ctx, "--cached", "--others")
+}
+
+// SourceFiles drops paths matched by the builtin excludes, .hcignore, or
+// excludes. Later excludes win, and all of them outrank .hcignore.
+func (r Repo) SourceFiles(ctx context.Context, excludes []string) ([]string, error) {
+	var flags []string
+	for _, pattern := range slices.Concat(builtinExcludes, excludes) {
+		flags = append(flags, "--exclude="+pattern)
+	}
+	if ignoreFile := filepath.Join(r.Root, ".hcignore"); exists(ignoreFile) {
+		flags = append(flags, "--exclude-from="+ignoreFile)
+	}
+
+	// git applies excludes to untracked files only, so the tracked matches
+	// have to be listed separately and subtracted.
+	paths, err := r.list(ctx, slices.Concat(flags, []string{"--cached", "--others"})...)
+	if err != nil {
+		return nil, err
+	}
+	ignored, err := r.list(ctx, slices.Concat(flags, []string{"--cached", "--ignored"})...)
+	if err != nil {
+		return nil, err
+	}
+	skip := make(map[string]bool, len(ignored))
+	for _, path := range ignored {
+		skip[path] = true
+	}
+	return slices.DeleteFunc(paths, func(path string) bool { return skip[path] }), nil
+}
+
+// Commits returns the commits that changed files, newest first. An empty since
+// means all history.
+func (r Repo) Commits(ctx context.Context, since string) ([]Commit, error) {
+	// Topological order lists the newest rename first, so by the time an older
+	// one is read its target already maps to a current name.
+	args := []string{"-c", "core.quotePath=false", "log", "--topo-order", "--find-renames", "--name-status", "--format=@%x09%H%x09%cI%x09%aN"}
 	if since != "" {
 		args = append(args, "--since="+since)
 	}
+	out, err := run(ctx, r.Root, args...)
+	if err != nil {
+		return nil, err
+	}
+	return parseLog(out)
+}
 
+func parseLog(out string) ([]Commit, error) {
+	var commits []Commit
+	current := make(map[string]string)
+	resolve := func(path string) string {
+		if name, renamed := current[path]; renamed {
+			return name
+		}
+		return path
+	}
+	for line := range strings.Lines(out) {
+		fields := strings.Split(strings.TrimSuffix(line, "\n"), "\t")
+		if len(fields) < 2 {
+			continue
+		}
+		if fields[0] == "@" {
+			when, err := time.Parse(time.RFC3339, fields[2])
+			if err != nil {
+				return nil, fmt.Errorf("parsing git log: %w", err)
+			}
+			commits = append(commits, Commit{SHA: fields[1], When: when, Author: fields[3]})
+			continue
+		}
+		path := fields[len(fields)-1]
+		if strings.HasPrefix(fields[0], "R") {
+			current[fields[1]] = resolve(path)
+		}
+		commit := &commits[len(commits)-1]
+		commit.Paths = append(commit.Paths, path)
+	}
+	// A side branch can touch the old name after the rename was listed, so
+	// names resolve only once every rename is known.
+	for i := range commits {
+		paths := commits[i].Paths
+		for j := range paths {
+			paths[j] = resolve(paths[j])
+		}
+		slices.Sort(paths)
+		commits[i].Paths = slices.Compact(paths)
+	}
+	return slices.DeleteFunc(commits, func(c Commit) bool { return len(c.Paths) == 0 }), nil
+}
+
+// IgnoredRevs returns the commits that .git-blame-ignore-revs marks as noise.
+// Its comments are returned too; they never equal a SHA.
+func (r Repo) IgnoredRevs() (map[string]bool, error) {
+	data, err := os.ReadFile(filepath.Join(r.Root, ".git-blame-ignore-revs"))
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	revs := make(map[string]bool)
+	for line := range strings.Lines(string(data)) {
+		revs[strings.ToLower(strings.TrimSpace(line))] = true
+	}
+	return revs, nil
+}
+
+// ParseSince resolves a git date expression such as "6 months".
+func (r Repo) ParseSince(ctx context.Context, since string) (time.Time, error) {
+	out, err := run(ctx, r.Root, "rev-parse", "--since="+since)
+	if err != nil {
+		return time.Time{}, err
+	}
+	seconds, err := strconv.ParseInt(strings.TrimPrefix(strings.TrimSpace(out), "--max-age="), 10, 64)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("parsing --since %q: %w", since, err)
+	}
+	return time.Unix(seconds, 0), nil
+}
+
+func (r Repo) list(ctx context.Context, flags ...string) ([]string, error) {
+	out, err := run(ctx, r.Root, append([]string{"ls-files", "-z", "--deduplicate"}, flags...)...)
+	return strings.FieldsFunc(out, func(c rune) bool { return c == 0 }), err
+}
+
+func run(ctx context.Context, dir string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
-	cmd.Dir = repoPath
+	cmd.Dir = dir
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, gitError("git log --name-only", err, &stderr)
+		return "", fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
 	}
-
-	var commits []commitInfo
-	var current commitInfo
-	hasDate := false
-	scanner := bufio.NewScanner(bytes.NewReader(out))
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			if len(current.Files) > 0 {
-				commits = append(commits, current)
-				current = commitInfo{}
-				hasDate = false
-			}
-			continue
-		}
-		if strings.HasPrefix(line, "__DATE__") {
-			if len(current.Files) > 0 {
-				commits = append(commits, current)
-				current = commitInfo{}
-			}
-			dateStr, sha, _ := strings.Cut(line[len("__DATE__"):], " ")
-			t, err := time.Parse(time.RFC3339, dateStr)
-			if err == nil {
-				current.Date = t
-			}
-			current.SHA = sha
-			hasDate = true
-			continue
-		}
-		if hasDate {
-			current.Files = append(current.Files, line)
-		}
-	}
-	if len(current.Files) > 0 {
-		commits = append(commits, current)
-	}
-	return commits, scanner.Err()
+	return string(out), nil
 }
 
-// gitLogAuthors returns a map of file path -> list of author names.
-func gitLogAuthors(ctx context.Context, repoPath string, since string) (map[string][]string, error) {
-	args := []string{"log", "--format=format:__AUTHOR__%aN", "--name-only"}
-	if since != "" {
-		args = append(args, "--since="+since)
-	}
-
-	cmd := exec.CommandContext(ctx, "git", args...)
-	cmd.Dir = repoPath
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		return nil, gitError("git log authors", err, &stderr)
-	}
-
-	result := make(map[string][]string)
-	var currentAuthor string
-	scanner := bufio.NewScanner(bytes.NewReader(out))
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
-			continue
-		}
-		if strings.HasPrefix(line, "__AUTHOR__") {
-			currentAuthor = line[len("__AUTHOR__"):]
-			continue
-		}
-		if currentAuthor != "" {
-			result[line] = append(result[line], currentAuthor)
-		}
-	}
-
-	// Deduplicate authors per file.
-	for path, authors := range result {
-		seen := make(map[string]struct{})
-		deduped := authors[:0]
-		for _, a := range authors {
-			if _, ok := seen[a]; !ok {
-				seen[a] = struct{}{}
-				deduped = append(deduped, a)
-			}
-		}
-		result[path] = deduped
-	}
-
-	return result, scanner.Err()
-}
-
-// CountAuthors is a helper for testing — counts unique authors from a shortlog.
-func CountAuthors(ctx context.Context, repoPath string, path string) (int, error) {
-	args := []string{"shortlog", "-sn", "--", path}
-	cmd := exec.CommandContext(ctx, "git", args...)
-	cmd.Dir = repoPath
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		return 0, gitError("git shortlog", err, &stderr)
-	}
-	count := 0
-	scanner := bufio.NewScanner(bytes.NewReader(out))
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line != "" {
-			count++
-		}
-	}
-	return count, scanner.Err()
-}
-
-// gitError wraps a git invocation failure with stderr context when available.
-// Context-cancellation errors are returned as-is so callers can match them
-// with errors.Is(err, context.Canceled).
-func gitError(op string, err error, stderr *bytes.Buffer) error {
-	msg := strings.TrimSpace(stderr.String())
-	if msg == "" {
-		return fmt.Errorf("%s: %w", op, err)
-	}
-	return fmt.Errorf("%s: %w: %s", op, err, msg)
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
 }

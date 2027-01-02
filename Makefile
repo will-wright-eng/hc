@@ -3,6 +3,8 @@ HOTSPOTS_JSON ?= hotspots.json
 CHANGED_TXT ?= changed.txt
 ANCHORS_TXT ?= anchors.txt
 
+GOLANGCI_VERSION = v2.16.0
+
 VERSION ?= dev
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo "none")
 LDFLAGS  = -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT)
@@ -27,8 +29,8 @@ clean: ## clean the build artifacts
 install: ## install the hc binary
 	go install $(REPO_ROOT)/cmd/hc
 
-lint: ## run linting
-	go vet $(REPO_ROOT)/...
+lint: ## run linting (rules in .golangci.yaml)
+	go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_VERSION) run
 
 e2e: ## run e2e tests with decay, indentation, and report
 	./hc analyze --json | ./hc md report
