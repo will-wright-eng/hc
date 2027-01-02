@@ -53,7 +53,7 @@ func Only(paths []string) OnlyFiles {
 func (AllFiles) includes(string, string) bool { return true }
 
 func (only OnlyFiles) includes(root, path string) bool {
-	return only[path] || only[filepath.Join(root, path)]
+	return only[filepath.FromSlash(path)] || only[filepath.Join(root, path)]
 }
 
 func Analyze(ctx context.Context, opts Options) (Report, error) {
