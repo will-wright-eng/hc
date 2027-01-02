@@ -211,7 +211,7 @@ Additional features that landed beyond the original stretch list:
 - Markdown renderers (`hc md report`, `hc md ignore`) and GitHub annotations (`hc annotate`)
 - PR projection (`--files-from`) for per-PR hotspot subsets
 - File age floor (14-day default; `--no-min-age` to disable)
-- Release pipeline via release-please + GoReleaser, including a multi-arch `ghcr.io/will-wright-eng/hc` image (proposal 016)
+- Release pipeline via release-please + GoReleaser, including a multi-arch `ghcr.io/will-wright-eng/hc` image (proposal 016). Releases stay drafts until GoReleaser attaches assets; `force-tag-creation` writes the git tag immediately so the next release PR is computed from the version just cut.
 
 Open follow-ups live in [docs/proposals/](../proposals/).
 
