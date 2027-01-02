@@ -30,26 +30,29 @@ jobs:
       contents: write   # push the tag, upload assets, publish the draft
       packages: write   # push ghcr.io/will-wright-eng/hc
     steps:
-      # release-please opened a DRAFT release for this version. GitHub does NOT
-      # create the git tag for a draft (the tag is only created on publish), so
-      # check out the release commit (github.sha) rather than the tag, which
-      # does not exist yet.
+      # Check out the release commit. force-tag-creation already wrote the tag,
+      # but github.sha is the commit GoReleaser must build either way.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0  # GoReleaser needs full history + existing tags
 
-      # Create the tag GoReleaser builds from and that the draft publishes onto.
-      # Pushing it at the exact release commit makes versioning deterministic and
-      # lets the draft publish attach to an existing tag (no commitish race).
+      # release-please creates the tag when force-tag-creation is set. Keep this
+      # step so a missing tag is still created, and so a rerun succeeds when the
+      # tag already points at this commit.
       # NB: tag pushes don't retrigger any workflow (all gate on branches:[main]).
       - name: Create and push release tag
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.release-please.outputs.tag_name }}
         run: |
-          git tag "$TAG"
-          git -c 'credential.helper=!gh auth git-credential' push origin "$TAG"
+          sha=$(git rev-parse HEAD)
+          if tagged=$(git rev-parse -q --verify "refs/tags/${TAG}^{commit}"); then
+            test "$tagged" = "$sha"
+          else
+            git tag "$TAG" "$sha"
+            git -c 'credential.helper=!gh auth git-credential' push origin "$TAG"
+          fi
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
