@@ -91,7 +91,7 @@ func TestSourceFiles(t *testing.T) {
 	}
 }
 
-func TestTouches(t *testing.T) {
+func TestCommits(t *testing.T) {
 	fixture := gittest.New(t)
 	fixture.Write("ünï.go", "one\ntwo\nthree\n")
 	fixture.Commit(40)
@@ -101,49 +101,62 @@ func TestTouches(t *testing.T) {
 	fixture.Commit(20)
 
 	for since, want := range map[string]int{"": 3, "25 days": 1} {
-		touches, err := open(t, fixture.Dir).Touches(t.Context(), since)
+		commits, err := open(t, fixture.Dir).Commits(t.Context(), since)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(touches) != want {
-			t.Errorf("since %q: got %d touches, want %d", since, len(touches), want)
+		if len(commits) != want {
+			t.Errorf("since %q: got %d commits, want %d", since, len(commits), want)
 		}
-		for _, touch := range touches {
-			if touch.Path != "ünï.go" || touch.Author != "test" {
-				t.Errorf("since %q: got %+v", since, touch)
+		for _, commit := range commits {
+			if !slices.Equal(commit.Paths, []string{"ünï.go"}) || commit.Author != "test" || len(commit.SHA) != 40 {
+				t.Errorf("since %q: got %+v", since, commit)
 			}
 		}
 	}
 }
 
-func TestParseLogRenames(t *testing.T) {
-	const at = "\t2026-01-01T00:00:00Z\tann\n"
+func TestParseLog(t *testing.T) {
+	const at = "\tsha\t2026-01-01T00:00:00Z\tann\n"
 	tests := []struct {
 		name, log string
-		want      []string
+		want      []string // each commit's paths, space separated
 	}{
 		{"chain", "@" + at + "R100\tb\tc\n@" + at + "R090\ta\tb\n@" + at + "A\ta\n", []string{"c", "c", "c"}},
 		{"round trip", "@" + at + "R100\tb\ta\n@" + at + "R100\ta\tb\n@" + at + "A\ta\n", []string{"a", "a", "a"}},
 		{"old name edited on a side branch", "@" + at + "M\ta\n@" + at + "R100\ta\tb\n", []string{"b", "b"}},
-		{"merge commit has no files", "@" + at + "@" + at + "M\tx\nD\ty\n", []string{"x", "y"}},
+		{"both names of one file in a commit", "@" + at + "M\ta\nM\tb\n@" + at + "R100\ta\tb\n", []string{"b", "b"}},
+		{"commits without files are dropped", "@" + at + "@" + at + "M\ty\nD\tx\n", []string{"x y"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			touches, err := parseLog(tt.log)
+			commits, err := parseLog(tt.log)
 			if err != nil {
 				t.Fatal(err)
 			}
 			var got []string
-			for _, touch := range touches {
-				got = append(got, touch.Path)
+			for _, commit := range commits {
+				got = append(got, strings.Join(commit.Paths, " "))
 			}
 			if !slices.Equal(got, tt.want) {
-				t.Errorf("got %v, want %v", got, tt.want)
+				t.Errorf("got %q, want %q", got, tt.want)
 			}
 		})
 	}
-	if _, err := parseLog("@\tnot-a-date\tann\n"); err == nil {
+	if _, err := parseLog("@\tsha\tnot-a-date\tann\n"); err == nil {
 		t.Error("bad date: expected an error")
+	}
+}
+
+func TestIgnoredRevs(t *testing.T) {
+	fixture := gittest.New(t)
+	repo := open(t, fixture.Dir)
+	if revs, err := repo.IgnoredRevs(); err != nil || len(revs) != 0 {
+		t.Errorf("no file: got %v, %v", revs, err)
+	}
+	fixture.Write(".git-blame-ignore-revs", "# reformat\n\n  "+strings.Repeat("AB", 20)+"  \n")
+	if revs, err := repo.IgnoredRevs(); err != nil || !revs[strings.Repeat("ab", 20)] {
+		t.Errorf("got %v, %v", revs, err)
 	}
 }
 

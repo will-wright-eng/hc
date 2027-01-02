@@ -24,6 +24,7 @@ type Options struct {
 	Excludes []string
 	Decay    bool
 	MinAge   bool
+	Coupling bool
 	Scope    Scope
 }
 
@@ -69,36 +70,56 @@ func Analyze(ctx context.Context, opts Options) (Report, error) {
 	if err != nil {
 		return Report{}, err
 	}
-	touches, err := repo.Touches(ctx, opts.Since)
+	commits, err := repo.Commits(ctx, opts.Since)
+	if err != nil {
+		return Report{}, err
+	}
+	noise, err := repo.IgnoredRevs()
 	if err != nil {
 		return Report{}, err
 	}
 
-	churns := churnByPath(touches, now, opts.Decay)
+	weigh := newWeigher(commits, now, opts.Decay)
+	churns := churnByPath(commits, weigh)
 	files, thresholds := classify(measureAll(repo.Root, paths), churns)
 	files = slices.DeleteFunc(files, func(f File) bool {
-		tooYoung := max(now.Sub(churns[f.Path].firstSeen), 0) < floor
-		return tooYoung || !strings.HasPrefix(f.Path, repo.Prefix) || !opts.Scope.includes(repo.Root, f.Path)
+		return max(now.Sub(churns[f.Path].firstSeen), 0) < floor
 	})
-
-	settings := Settings{Since: opts.Since, Decay: opts.Decay, Excludes: opts.Excludes}
-	if floor > 0 {
-		settings.MinAge = floor.String()
-	}
-	if !opts.Decay {
-		for i := range files {
-			files[i].WeightedCommits = 0
-		}
-	}
-	return Report{
+	report := Report{
 		SchemaVersion: SchemaVersion,
 		GeneratedAt:   now.UTC(),
 		RepoRoot:      repo.Root,
 		AnalyzedPath:  strings.TrimSuffix(repo.Prefix, "/"),
-		Options:       settings,
+		Options:       Settings{Since: opts.Since, Decay: opts.Decay, Excludes: opts.Excludes, Coupling: opts.Coupling},
 		Thresholds:    thresholds,
 		Files:         files,
-	}, nil
+	}
+	if floor > 0 {
+		report.Options.MinAge = floor.String()
+	}
+	if opts.Coupling {
+		report.Coupling = couple(commits, files, weigh, noise)
+	}
+	return project(report, func(path string) bool {
+		return strings.HasPrefix(path, repo.Prefix) && opts.Scope.includes(repo.Root, path)
+	}), nil
+}
+
+// project narrows a repo-wide report to the selected paths. A pair needs only
+// one selected side: the partner left out is what makes it worth reporting.
+func project(report Report, selected func(path string) bool) Report {
+	report.Files = slices.DeleteFunc(report.Files, func(f File) bool { return !selected(f.Path) })
+	if !report.Options.Decay {
+		for i := range report.Files {
+			report.Files[i].WeightedCommits = 0
+		}
+	}
+	if report.Coupling != nil {
+		report.Coupling.Pairs = slices.DeleteFunc(report.Coupling.Pairs, func(p Pair) bool {
+			return !selected(p.A) && !selected(p.B)
+		})
+	}
+	return report
 }
 
 // ageFloor is zero when disabled, either explicitly or by a narrow window.
@@ -126,37 +147,41 @@ type churn struct {
 	firstSeen time.Time
 }
 
-// churnByPath weights each commit by recency when decay is on, with the age of
-// the oldest commit as the half-life.
-func churnByPath(touches []git.Touch, now time.Time, decay bool) map[string]churn {
-	var halfLife time.Duration
-	if decay {
-		for _, t := range touches {
-			halfLife = max(halfLife, now.Sub(t.When))
-		}
-	}
+func churnByPath(commits []git.Commit, weigh weigher) map[string]churn {
 	churns := make(map[string]churn)
-	for _, t := range touches {
-		c, seen := churns[t.Path]
-		if !seen {
-			c = churn{authors: make(map[string]bool), firstSeen: t.When}
+	for _, commit := range commits {
+		for _, path := range commit.Paths {
+			c, seen := churns[path]
+			if !seen {
+				c = churn{authors: make(map[string]bool), firstSeen: commit.When}
+			}
+			c.commits++
+			c.score += weigh(commit)
+			c.authors[commit.Author] = true
+			if commit.When.Before(c.firstSeen) {
+				c.firstSeen = commit.When
+			}
+			churns[path] = c
 		}
-		c.commits++
-		c.score += weight(now.Sub(t.When), halfLife)
-		c.authors[t.Author] = true
-		if t.When.Before(c.firstSeen) {
-			c.firstSeen = t.When
-		}
-		churns[t.Path] = c
 	}
 	return churns
 }
 
-func weight(age, halfLife time.Duration) float64 {
-	if halfLife == 0 {
-		return 1
+type weigher func(git.Commit) float64
+
+// newWeigher weights commits by recency when decay is on, with the age of the
+// oldest commit as the half-life.
+func newWeigher(commits []git.Commit, now time.Time, decay bool) weigher {
+	var halfLife time.Duration
+	for _, commit := range commits {
+		halfLife = max(halfLife, now.Sub(commit.When))
 	}
-	return math.Exp2(-float64(max(age, 0)) / float64(halfLife))
+	if !decay || halfLife == 0 {
+		return func(git.Commit) float64 { return 1 }
+	}
+	return func(commit git.Commit) float64 {
+		return math.Exp2(-float64(max(now.Sub(commit.When), 0)) / float64(halfLife))
+	}
 }
 
 // classify splits files at the median of each axis and sorts by priority.

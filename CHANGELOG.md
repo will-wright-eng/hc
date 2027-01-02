@@ -1,5 +1,33 @@
 # Changelog
 
+## [1.5.0](https://github.com/will-wright-eng/hc/compare/v1.4.2...v1.5.0) (2026-12-29)
+
+
+### Features
+
+* **release:** publish multi-arch container image to ghcr ([#59](https://github.com/will-wright-eng/hc/issues/59)) ([1b5a9a5](https://github.com/will-wright-eng/hc/commit/1b5a9a53c949da569bfae4c59d40d71f5862bd85))
+
+## [1.4.2](https://github.com/will-wright-eng/hc/compare/v1.4.1...v1.4.2) (2026-09-25)
+
+
+### Documentation
+
+* state GPL-3.0-or-later grant in readme ([a8d76db](https://github.com/will-wright-eng/hc/commit/a8d76dbb246d9571c29548fe147dce060597d8e4))
+
+## [1.4.1](https://github.com/will-wright-eng/hc/compare/v1.4.0...v1.4.1) (2026-08-31)
+
+
+### Bug Fixes
+
+* **annotate:** group co-change partner notices and floor the rendered direction ([#54](https://github.com/will-wright-eng/hc/issues/54)) ([095855f](https://github.com/will-wright-eng/hc/commit/095855fdf12f779d4f10783aaa6daa7c3cdc2d24))
+
+## [1.4.0](https://github.com/will-wright-eng/hc/compare/v1.3.0...v1.4.0) (2026-08-31)
+
+
+### Features
+
+* change coupling analysis with PR partner annotations ([#51](https://github.com/will-wright-eng/hc/issues/51)) ([ca89fdd](https://github.com/will-wright-eng/hc/commit/ca89fddf09045a04fc712c950e0423aa97c4fac0))
+
 ## [1.3.0](https://github.com/will-wright-eng/hc/compare/v1.2.1...v1.3.0) (2026-06-14)
 
 ### Features

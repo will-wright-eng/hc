@@ -43,6 +43,7 @@ internal/git/        Everything git can do for us: history with renames, file li
 internal/hotspot/    report.go: Report, both the in-memory result and the JSON contract.
                      analyze.go: churn, medians, quadrants, filters.
                      complexity.go: lines and indent-sum per file.
+                     coupling.go: file pairs that change in the same commit.
 internal/render/     Report → table/CSV/JSON, markdown, GitHub annotations.
 internal/prompt/     LLM prompt for generating a .hcignore.
 internal/gittest/    Throwaway repositories for tests.
@@ -69,6 +70,17 @@ internal/gittest/    Throwaway repositories for tests.
 - **Exclude patterns** (`--exclude/-e`, `.hcignore`): matched by `git ls-files`, so exactly `.gitignore` semantics. Flags outrank the file.
 - **Report writes**: `hc md report --output FILE` overwrites; `--upsert FILE` replaces the section between the marker comments, or appends it, writing through symlinks (`AGENTS.md` is one). The two flags are mutually exclusive.
 - **PR annotations** (`hc annotate`): consumes `hc analyze --json` and emits GitHub Actions workflow-command annotations for changed hotspot files (`::warning` for hot-critical, `::notice` for cold-complex). Defaults to the `hot-critical`+`cold-complex` set, the only quadrants with an annotation; narrow it with `--quadrant`. Emitted to stdout and picked up by the runner — no token/permission. Used by `pr-annotations.yml` via `make pr-annotations`. Annotations render inline on the PR "Files changed" tab only when anchored to a changed line; `--anchor-lines` (a `path<TAB>line` TSV from `make pr-changed-files`) supplies that anchor, otherwise it falls back to line 1 (Checks-tab only). See `docs/proposals/010-pr-hotspot-annotations.md`.
+- **Change coupling** (`--no-coupling` to opt out): on by default for JSON output, the `coupling` envelope section lists same-commit file pairs — raw support, decay-weighted support, asymmetric confidences. Fixed floors (support ≥ 5, max confidence ≥ 0.5; a documented departure from median-split). Commits listed in `.git-blame-ignore-revs` at the repo root are skipped for pair extraction (churn unaffected). Table/csv never compute coupling (`--no-coupling` is a no-op there). `hc annotate` emits one "missing co-change partner" `::notice` per changed file, listing absent partners whose changed-side confidence clears the envelope's `min_confidence` (fallback 0.5). See `docs/proposals/012-change-coupling.md`.
 - **Rename tracking**: merges churn stats across git renames so renamed files aren't split.
-- **File age floor**: files whose first commit is younger than 14 days are excluded from output, since they have had no time to accumulate churn. Auto-disables when `--since` is 31 days or less, with a one-line stderr note. Disable explicitly with `--no-min-age`. First-seen dates are bounded by the `--since` window.
+- **File age floor**: files whose first commit is younger than 14 days are excluded from output, since they have had no time to accumulate churn. Auto-disables when `--since` is 31 days or less, with a one-line stderr note. Disable explicitly with `--no-min-age`. First-seen dates are bounded by the `--since` window — see `docs/proposals/015-file-age-floor.md`.
 - Only dependency beyond stdlib is `github.com/urfave/cli/v3`.
+
+## Documentation
+
+Structure and lifecycle are governed by [docs/adr/0001](docs/adr/0001-documentation-structure-and-lifecycle.md):
+
+- `docs/adr/` — immutable decision records (`NNNN-slug.md`). Never edit one's substance; supersede it with a new ADR.
+- `docs/design/overview.md` — the living "how it works now" reference; update it in the same change as behavior.
+- `docs/proposals/` — numbered working docs (`NNN-slug.md`; append-only, never reuse a number, gaps expected) with required YAML front matter (`type`, `status`, `created`).
+- `docs/info/` — background research; never prescriptive.
+- Never delete a doc that still has inbound citations — repoint them first.

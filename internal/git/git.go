@@ -20,11 +20,11 @@ type Repo struct {
 	Prefix string // opened directory relative to Root: "" or "sub/dir/"
 }
 
-// Touch is one commit changing one file, under the file's current name.
-type Touch struct {
-	Path   string
+type Commit struct {
+	SHA    string
 	Author string
 	When   time.Time
+	Paths  []string // sorted, unique, under their current names
 }
 
 func Open(ctx context.Context, dir string) (Repo, error) {
@@ -71,11 +71,12 @@ func (r Repo) SourceFiles(ctx context.Context, excludes []string) ([]string, err
 	return slices.DeleteFunc(paths, func(path string) bool { return skip[path] }), nil
 }
 
-// Touches returns the history within since, which is empty for all of it.
-func (r Repo) Touches(ctx context.Context, since string) ([]Touch, error) {
+// Commits returns the commits that changed files, newest first. An empty since
+// means all history.
+func (r Repo) Commits(ctx context.Context, since string) ([]Commit, error) {
 	// Topological order lists the newest rename first, so by the time an older
 	// one is read its target already maps to a current name.
-	args := []string{"-c", "core.quotePath=false", "log", "--topo-order", "--find-renames", "--name-status", "--format=@%x09%cI%x09%aN"}
+	args := []string{"-c", "core.quotePath=false", "log", "--topo-order", "--find-renames", "--name-status", "--format=@%x09%H%x09%cI%x09%aN"}
 	if since != "" {
 		args = append(args, "--since="+since)
 	}
@@ -86,12 +87,9 @@ func (r Repo) Touches(ctx context.Context, since string) ([]Touch, error) {
 	return parseLog(out)
 }
 
-func parseLog(out string) ([]Touch, error) {
-	var (
-		touches []Touch
-		commit  Touch
-		current = make(map[string]string)
-	)
+func parseLog(out string) ([]Commit, error) {
+	var commits []Commit
+	current := make(map[string]string)
 	resolve := func(path string) string {
 		if name, renamed := current[path]; renamed {
 			return name
@@ -104,24 +102,45 @@ func parseLog(out string) ([]Touch, error) {
 			continue
 		}
 		if fields[0] == "@" {
-			when, err := time.Parse(time.RFC3339, fields[1])
+			when, err := time.Parse(time.RFC3339, fields[2])
 			if err != nil {
 				return nil, fmt.Errorf("parsing git log: %w", err)
 			}
-			commit = Touch{When: when, Author: fields[2]}
+			commits = append(commits, Commit{SHA: fields[1], When: when, Author: fields[3]})
 			continue
 		}
-		commit.Path = fields[len(fields)-1]
+		path := fields[len(fields)-1]
 		if strings.HasPrefix(fields[0], "R") {
-			current[fields[1]] = resolve(commit.Path)
+			current[fields[1]] = resolve(path)
 		}
-		touches = append(touches, commit)
+		commit := &commits[len(commits)-1]
+		commit.Paths = append(commit.Paths, path)
 	}
-	// A side branch can touch the old name after the rename was listed.
-	for i := range touches {
-		touches[i].Path = resolve(touches[i].Path)
+	// A side branch can touch the old name after the rename was listed, so
+	// names resolve only once every rename is known.
+	for i := range commits {
+		paths := commits[i].Paths
+		for j := range paths {
+			paths[j] = resolve(paths[j])
+		}
+		slices.Sort(paths)
+		commits[i].Paths = slices.Compact(paths)
 	}
-	return touches, nil
+	return slices.DeleteFunc(commits, func(c Commit) bool { return len(c.Paths) == 0 }), nil
+}
+
+// IgnoredRevs returns the commits that .git-blame-ignore-revs marks as noise.
+// Its comments are returned too; they never equal a SHA.
+func (r Repo) IgnoredRevs() (map[string]bool, error) {
+	data, err := os.ReadFile(filepath.Join(r.Root, ".git-blame-ignore-revs"))
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	revs := make(map[string]bool)
+	for line := range strings.Lines(string(data)) {
+		revs[strings.ToLower(strings.TrimSpace(line))] = true
+	}
+	return revs, nil
 }
 
 // ParseSince resolves a git date expression such as "6 months".

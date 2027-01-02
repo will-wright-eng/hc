@@ -94,6 +94,7 @@ func analyzeFlags(hidden bool) []cli.Flag {
 		&cli.BoolFlag{Name: "no-decay", Hidden: hidden, Usage: "Disable recency weighting (use raw commit counts)"},
 		&cli.BoolFlag{Name: "no-min-age", Hidden: hidden, Usage: "Disable the 14-day file age floor"},
 		&cli.StringFlag{Name: "files-from", Hidden: hidden, Usage: "Restrict output to paths listed in FILE (one per line; \"-\" reads stdin)"},
+		&cli.BoolFlag{Name: "no-coupling", Hidden: hidden, Usage: "Omit change coupling pairs from the JSON envelope (on by default for JSON output)"},
 	}
 }
 
@@ -120,6 +121,7 @@ func analyze(ctx context.Context, cmd *cli.Command) error {
 		Excludes: cmd.StringSlice("exclude"),
 		Decay:    !cmd.Bool("no-decay"),
 		MinAge:   !cmd.Bool("no-min-age"),
+		Coupling: format == "json" && !cmd.Bool("no-coupling"), // tables have nowhere to show pairs
 		Scope:    scope,
 	}
 	result, err := hotspot.Analyze(ctx, opts)
@@ -255,8 +257,8 @@ func readAnchors(path string) (map[string]int, error) {
 	for row := range strings.Lines(string(data)) {
 		file, number, _ := strings.Cut(strings.TrimSpace(row), "\t")
 		line, err := strconv.Atoi(number)
-		if err != nil {
-			return nil, fmt.Errorf("%s: bad row %q: %w", path, row, err)
+		if err != nil || line < 1 {
+			return nil, fmt.Errorf("%s: bad row %q, want path<TAB>line", path, row)
 		}
 		anchors[file] = line
 	}

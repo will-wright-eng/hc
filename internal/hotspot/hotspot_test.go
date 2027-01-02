@@ -140,13 +140,86 @@ func TestAgeFloor(t *testing.T) {
 
 func TestChurnByPath(t *testing.T) {
 	now := time.Now()
-	churns := churnByPath([]git.Touch{
-		{Path: "a", Author: "ann", When: now.AddDate(0, 0, 1)},
-		{Path: "a", Author: "bob", When: now},
-		{Path: "a", Author: "ann", When: now},
-	}, now, true)
+	commits := []git.Commit{
+		{Author: "ann", When: now.AddDate(0, 0, 1), Paths: []string{"a"}},
+		{Author: "bob", When: now, Paths: []string{"a", "b"}},
+		{Author: "ann", When: now, Paths: []string{"a"}},
+	}
+	churns := churnByPath(commits, newWeigher(commits, now, true))
 	if c := churns["a"]; c.commits != 3 || c.score != 3 || len(c.authors) != 2 || !c.firstSeen.Equal(now) {
 		t.Errorf("got %+v", c)
+	}
+}
+
+func TestCouple(t *testing.T) {
+	now := time.Now()
+	files := []File{{Path: "a", WeightedCommits: 10}, {Path: "b", WeightedCommits: 5}, {Path: "c", WeightedCommits: 20}, {Path: "d", WeightedCommits: 6}}
+	times := func(count int, sha string, paths ...string) []git.Commit {
+		return slices.Repeat([]git.Commit{{SHA: sha, When: now, Paths: paths}}, count)
+	}
+	tests := []struct {
+		name    string
+		commits []git.Commit
+		want    []Pair
+	}{
+		{"confidence is directional", times(5, "", "a", "b"), []Pair{{"a", "b", 5, 5, 0.5, 1}}},
+		{"support floor", times(4, "", "a", "b"), []Pair{}},
+		{"confidence at the floor", times(5, "", "a", "c"), []Pair{{"a", "c", 5, 5, 0.5, 0.25}}},
+		{"confidence floor", times(9, "", "c", "unlisted"), []Pair{}},
+		{"noise commits", times(9, "noise", "a", "b"), []Pair{}},
+		{"order", slices.Concat(times(5, "", "a", "b"), times(6, "", "a", "c"), times(6, "", "c", "d")), []Pair{
+			{"c", "d", 6, 6, 0.3, 1}, {"a", "c", 6, 6, 0.6, 0.3}, {"a", "b", 5, 5, 0.5, 1},
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := couple(tt.commits, files, newWeigher(tt.commits, now, false), map[string]bool{"noise": true})
+			if got.Pairs == nil || !slices.Equal(got.Pairs, tt.want) {
+				t.Errorf("got %+v, want %+v", got.Pairs, tt.want)
+			}
+		})
+	}
+}
+
+func TestAnalyzeCoupling(t *testing.T) {
+	repo := gittest.New(t)
+	repo.Write("solo.go", flat)
+	for i := range 5 {
+		repo.Write("dir/a.go", strings.Repeat(flat, i+1))
+		repo.Write("b.go", strings.Repeat(flat, i+1))
+		repo.Write("gen.pb.go", strings.Repeat(flat, i+1))
+		repo.Commit(100 - i)
+	}
+	for i := range 5 {
+		repo.Write("dir/a.go", strings.Repeat(flat, i+10))
+		repo.Write("young.go", strings.Repeat(flat, i+1))
+		repo.Commit(5 - i)
+	}
+	base := Options{Path: repo.Dir, MinAge: true, Coupling: true, Excludes: []string{"*.pb.go"}, Scope: AllFiles{}}
+	want := Pair{"b.go", "dir/a.go", 5, 5, 1, 0.5}
+
+	tests := []struct {
+		name  string
+		alter func(*Options)
+		want  []Pair
+	}{
+		{"excluded and young files never pair", func(*Options) {}, []Pair{want}},
+		{"one listed side is enough", func(o *Options) { o.Scope = Only([]string{"b.go"}) }, []Pair{want}},
+		{"one side in the subdirectory is enough", func(o *Options) { o.Path = filepath.Join(repo.Dir, "dir") }, []Pair{want}},
+		{"no listed side", func(o *Options) { o.Scope = Only([]string{"solo.go"}) }, []Pair{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			opts := base
+			tt.alter(&opts)
+			report, err := Analyze(t.Context(), opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if report.Coupling == nil || !slices.Equal(report.Coupling.Pairs, tt.want) {
+				t.Errorf("got %+v, want %+v", report.Coupling, tt.want)
+			}
+		})
 	}
 }
 

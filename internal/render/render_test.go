@@ -106,3 +106,44 @@ func TestAnnotations(t *testing.T) {
 		t.Errorf("cold-simple is never annotated, got %q", got)
 	}
 }
+
+func TestPartnerNotices(t *testing.T) {
+	const title = "title=hc%3A Frequent co-change partner not in this PR::"
+	pairs := []hotspot.Pair{
+		{A: "x.go", B: "y.go", Support: 24, ConfidenceAB: 0.63, ConfidenceBA: 0.9},
+		{A: "x.go", B: "z.go", Support: 20, ConfidenceAB: 0.56, ConfidenceBA: 0.8},
+		{A: "m,1%.go", B: "x.go", Support: 9, ConfidenceAB: 0.7, ConfidenceBA: 0.56},
+		{A: "a.go", B: "weak.go", Support: 7, ConfidenceAB: 0.66, ConfidenceBA: 0.14},
+	}
+	single := "::notice file=a.go,line=%LINE%," + title + "a.go frequently changes together with weak.go (66%25, 7 co-changes), but this PR does not touch it. Check whether it needs a matching change.\n"
+	several := "::notice file=x.go,line=5," + title + "x.go frequently changes together with: y.go (63%25, 24 co-changes), m,1%25.go (56%25, 9 co-changes), z.go (56%25, 20 co-changes), but this PR touches none of them. Check whether they need matching changes.\n"
+
+	tests := []struct {
+		name    string
+		floor   float64
+		files   []hotspot.File
+		anchors map[string]int
+		want    string
+	}{
+		{"grouped per changed file", 0.5, nil, map[string]int{"x.go": 5, "a.go": 3}, strings.Replace(single, "%LINE%", "3", 1) + several},
+		{"both sides changed", 0.5, nil, map[string]int{"a.go": 3, "weak.go": 1}, ""},
+		{"weak direction", 0.5, nil, map[string]int{"weak.go": 1}, ""},
+		{"floor missing from the JSON", 0, nil, map[string]int{"weak.go": 1}, ""},
+		{"report files stand in for anchors", 0.5, []hotspot.File{{Path: "a.go", Quadrant: hotspot.ColdSimple}}, nil, strings.Replace(single, "%LINE%", "1", 1)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			report := hotspot.Report{Files: tt.files, Coupling: &hotspot.Coupling{MinConfidence: tt.floor, Pairs: pairs}}
+			if got := Annotations(report, hotspot.Quadrants, tt.anchors); got != tt.want {
+				t.Errorf("got\n%s\nwant\n%s", got, tt.want)
+			}
+		})
+	}
+
+	report := sample(true)
+	report.Coupling = &hotspot.Coupling{Pairs: []hotspot.Pair{{A: "a|b.go", B: "gone.go", Support: 5, ConfidenceAB: 1}}}
+	got := Annotations(report, hotspot.Quadrants, nil)
+	if strings.Index(got, "Hot/Critical") > strings.Index(got, "co-change") || !strings.Contains(got, "co-change") {
+		t.Errorf("partner notices must follow hotspot annotations:\n%s", got)
+	}
+}

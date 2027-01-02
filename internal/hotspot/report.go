@@ -20,6 +20,7 @@ type Report struct {
 	Options       Settings   `json:"options"`
 	Thresholds    Thresholds `json:"thresholds"`
 	Files         []File     `json:"files"`
+	Coupling      *Coupling  `json:"coupling,omitempty"` // nil when it was not computed
 }
 
 type Settings struct {
@@ -27,6 +28,7 @@ type Settings struct {
 	Decay    bool     `json:"decay"`
 	MinAge   string   `json:"min_age,omitempty"`
 	Excludes []string `json:"excludes,omitempty"`
+	Coupling bool     `json:"coupling,omitempty"`
 }
 
 type Thresholds struct {
@@ -42,6 +44,24 @@ type File struct {
 	Complexity      int      `json:"complexity"`
 	Authors         int      `json:"authors"`
 	Quadrant        Quadrant `json:"quadrant"`
+}
+
+// Coupling lists files that repeatedly change in the same commit, along with
+// the floors every pair cleared.
+type Coupling struct {
+	MinSupport    int     `json:"min_support"`
+	MinConfidence float64 `json:"min_confidence"`
+	Pairs         []Pair  `json:"pairs"`
+}
+
+// Pair has A < B. ConfidenceAB is the share of A's churn that also changed B.
+type Pair struct {
+	A               string  `json:"a"`
+	B               string  `json:"b"`
+	Support         int     `json:"support"`
+	WeightedSupport float64 `json:"weighted_support"`
+	ConfidenceAB    float64 `json:"confidence_a_b"`
+	ConfidenceBA    float64 `json:"confidence_b_a"`
 }
 
 type Quadrant string
