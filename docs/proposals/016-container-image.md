@@ -102,10 +102,9 @@ ENTRYPOINT ["hc"]
 
 - Consumers can write `COPY --from=ghcr.io/will-wright-eng/hc:X.Y.Z …` (or pin
   a digest), and their dependency bots manage it.
-- The release job gains a failure mode (registry push). A rerun after a failed
-  push currently fails at the "Create and push release tag" step because the
-  tag already exists. Recovery is to delete the tag, or to make that step
-  idempotent.
+- The release job gains a failure mode (registry push). The "Create and push
+  release tag" step accepts a tag that already points at the release commit, so
+  the failed job can be rerun without deleting the tag.
 - The base image becomes a dependency that needs patching. Dependabot opens
   PRs, and an image rebuild needs a release.
 
@@ -117,7 +116,6 @@ ENTRYPOINT ["hc"]
 - GitHub artifact attestations (`actions/attest-build-provenance`) on the image
   digest and the tarballs ([011](011-repo-best-practices-audit.md) Tier 2
   item 2).
-- Make the release tag step idempotent so a failed publish can be rerun.
 
 ## References
 
