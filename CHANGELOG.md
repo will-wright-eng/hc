@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.3](https://github.com/will-wright-eng/hc/compare/v1.5.2...v1.5.3) (2027-01-02)
+
+
+### Bug Fixes
+
+* **release:** check out release-please's release commit ([#80](https://github.com/will-wright-eng/hc/issues/80)) ([c446d7c](https://github.com/will-wright-eng/hc/commit/c446d7cb0ed21e6d120aa5b01d1497dda4882e1b))
+
 ## [1.5.2](https://github.com/will-wright-eng/hc/compare/v1.5.1...v1.5.2) (2027-01-02)
 
 
